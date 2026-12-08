@@ -16,7 +16,7 @@ function mockWorker(t,{complete,resource,uploadState='pending'}={}){
  const calls={complete:0,abort:0,deleted:0};
  const env={SUPABASE_URL:'https://supabase.invalid',SUPABASE_SECRET_KEY:'unit-only',FILES:{
   head:async()=>object,
-  get:async()=>({...object,body:new Uint8Array([37,80,68,70,45]),httpEtag:'unit-etag'}),
+  get:async key=>key.startsWith('settings/')?null:({...object,body:new Uint8Array([37,80,68,70,45]),httpEtag:'unit-etag'}),
   delete:async()=>{calls.deleted++;object=null},
   resumeMultipartUpload:()=>({
    complete:async()=>{calls.complete++;if(complete)return complete(state);object={size:5}},
@@ -164,7 +164,7 @@ test('the teacher overview paginates students instead of imposing a 1000 account
   if(url.pathname==='/rest/v1/pa_resources'||url.pathname==='/rest/v1/pa_uploads')return json([]);
   throw Error('Unexpected mock request: '+url.pathname+url.search);
  });
- const response=await worker.fetch(new Request(origin+'/api/admin/overview',{headers:{Cookie:'pa_access=unit-only'}}),{SUPABASE_URL:'https://supabase.invalid',SUPABASE_SECRET_KEY:'unit-only'});
+ const response=await worker.fetch(new Request(origin+'/api/admin/overview',{headers:{Cookie:'pa_access=unit-only'}}),{SUPABASE_URL:'https://supabase.invalid',SUPABASE_SECRET_KEY:'unit-only',FILES:{get:async()=>null}});
  assert.equal(response.status,200);const data=await response.json();
  assert.equal(data.students.length,1003);assert.deepEqual(offsets,[0,1000]);
  assert.deepEqual(data.studentAccounts,{limit:null,total:1003});

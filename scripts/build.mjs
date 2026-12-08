@@ -1,3 +1,4 @@
+import './generate-legacy.mjs';
 import fs from 'node:fs';
 fs.mkdirSync('dist',{recursive:true});
 for(const name of ['assets','pdf','public'])fs.cpSync(name,'dist/'+name,{recursive:true});

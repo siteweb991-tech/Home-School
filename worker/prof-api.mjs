@@ -1,3 +1,4 @@
+import {legacyResources,legacyById,legacyByPath,legacyStatus,changeLegacy} from './legacy-resources.mjs';
 import {orderedResources,saveOrder,validateOrder} from './resource-order.mjs';
 import {ApiError,LIMIT,PART,validateUpload,expectedPartSize,validateParts} from './validation.mjs';
 const cookieOpts='Path=/; HttpOnly; Secure; SameSite=Strict';
@@ -23,14 +24,29 @@ async function member(request,env,role){const token=cookies(request).pa_access;i
 async function upload(env,id){if(!/^[0-9a-f-]{36}$/.test(id))throw new ApiError(404,'Envoi introuvable.');const rows=await sb(env,`/rest/v1/pa_uploads?id=eq.${id}`);if(!rows?.[0])throw new ApiError(404,'Envoi introuvable.');return rows[0];}
 async function digest(value){return Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(value)))).map(v=>v.toString(16).padStart(2,'0')).join('');}
 const publicFields='id,title,description,level,subject,kind,track,bytes,published,created_at';
+async function serveLegacy(request,env,resource){
+ const state=await legacyStatus(env.FILES,resource.id);
+ if(state.deleted)throw new ApiError(404,'Document supprimé.');
+ if(state.published===false)await member(request,env,'teacher');
+ const url=new URL(resource.legacy_url,request.url);
+ const response=await env.ASSETS.fetch(new Request(url,{method:request.method,headers:request.headers}));
+ const headers=new Headers(response.headers);
+ headers.set('Cache-Control','private, no-store');
+ if(new URL(request.url).searchParams.has('download'))headers.set('Content-Disposition',`attachment; filename*=UTF-8''${encodeURIComponent(resource.title+'.pdf')}`);
+ return new Response(response.body,{status:response.status,headers});
+}
 async function route(request,env){
  const url=new URL(request.url),path=url.pathname,method=request.method;
  if(path.startsWith('/api/')&&!['GET','HEAD','OPTIONS'].includes(method)){
   if(request.headers.get('Origin')!==url.origin)throw new ApiError(403,'Origine de requête refusée.');
   if(Number(request.headers.get('Content-Length')??0)>PART+1024)throw new ApiError(413,'Segment trop volumineux.');
  }
+ let decodedPath;try{decodedPath='/'+decodeURIComponent(path).split('/').filter(Boolean).join('/');}catch{throw new ApiError(400,'Adresse invalide.');}
+ const legacyPath=legacyByPath.get(decodedPath);
+ if(legacyPath&&['GET','HEAD'].includes(method))return serveLegacy(request,env,legacyPath);
+ if(decodedPath.startsWith('/pdf/'))throw new ApiError(404,'Document introuvable.');
  if(path==='/api/health')return json({ok:true,service:'prof-amine'});
- if(path==='/api/catalog'&&method==='GET'){const rows=await sb(env,`/rest/v1/pa_resources?published=eq.true&select=${publicFields}&order=created_at.desc`);return json({resources:await orderedResources(env.FILES,rows)});}
+ if(path==='/api/catalog'&&method==='GET'){const rows=await sb(env,`/rest/v1/pa_resources?published=eq.true&select=${publicFields}&order=created_at.desc`);return json({resources:await orderedResources(env.FILES,[...(await legacyResources(env.FILES)).filter(r=>r.published),...rows])});}
  if(path==='/api/login'&&method==='POST'){
   const d=await body(request);if(typeof d.email!=='string'||typeof d.password!=='string'||d.email.length>254||d.password.length>200)throw new ApiError(400,'E-mail ou mot de passe invalide.');
   const email=d.email.trim().toLowerCase(),ip=request.headers.get('CF-Connecting-IP')??'local';
@@ -52,6 +68,7 @@ async function route(request,env){
  if(path==='/api/password'&&method==='POST'){await member(request,env);const d=await body(request);if(typeof d.password!=='string'||d.password.length<12||d.password.length>128)throw new ApiError(400,'Choisissez un mot de passe de 12 à 128 caractères.');const r=await fetch(env.SUPABASE_URL+'/auth/v1/user',{method:'PUT',headers:{apikey:env.SUPABASE_SECRET_KEY,Authorization:`Bearer ${cookies(request).pa_access}`,'Content-Type':'application/json'},body:JSON.stringify({password:d.password})});if(!r.ok)throw new ApiError(400,'Le mot de passe n’a pas pu être modifié.');return json({ok:true});}
  if(path.startsWith('/api/media/')&&['GET','HEAD'].includes(method)){
   const id=path.split('/')[3];if(!/^[0-9a-f-]{36}$/.test(id))throw new ApiError(404,'Fichier introuvable.');
+  if(legacyById.has(id))return serveLegacy(request,env,legacyById.get(id));
   const rows=await sb(env,`/rest/v1/pa_resources?id=eq.${id}`);const resource=rows?.[0];if(!resource)throw new ApiError(404,'Fichier introuvable.');
   if(!resource.published)await member(request,env,'teacher');else if(resource.kind==='video')await member(request,env);
   const object=method==='HEAD'?await env.FILES.head(resource.object_key):await env.FILES.get(resource.object_key,{range:request.headers});if(!object)throw new ApiError(404,'Fichier introuvable.');
@@ -64,7 +81,7 @@ async function route(request,env){
   await member(request,env,'teacher');
   if(path==='/api/admin/overview'&&method==='GET'){
    const [resources,students,pending]=await Promise.all([sb(env,`/rest/v1/pa_resources?select=${publicFields}&order=created_at.desc`),sbAll(env,'/rest/v1/pa_members?role=eq.student&select=user_id,email,name,active,created_at&order=created_at.desc'),sb(env,'/rest/v1/pa_uploads?select=id,bytes,metadata,created_at')]);
-   return json({resources:await orderedResources(env.FILES,resources),students,pending,studentAccounts:{limit:null,total:students.length},storage:{used:resources.reduce((s,r)=>s+Number(r.bytes),0),reserved:pending.reduce((s,r)=>s+Number(r.bytes),0),limit:LIMIT}});
+   return json({resources:await orderedResources(env.FILES,[...await legacyResources(env.FILES),...resources]),students,pending,studentAccounts:{limit:null,total:students.length},storage:{used:resources.reduce((s,r)=>s+Number(r.bytes),0),reserved:pending.reduce((s,r)=>s+Number(r.bytes),0),limit:LIMIT}});
   }
   if(path==='/api/admin/students'&&method==='POST'){
    const d=await body(request);const email=String(d.email??'').trim().toLowerCase();if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)||email.length>254||typeof d.password!=='string'||d.password.length<12||d.password.length>128)throw new ApiError(400,'Indiquez un e-mail valide et un mot de passe de 12 caractères minimum.');
@@ -81,7 +98,14 @@ async function route(request,env){
   }
   const resourceMatch=path.match(/^\/api\/admin\/resources\/([0-9a-f-]{36})$/);
   if(resourceMatch&&['DELETE','PATCH'].includes(method)){
-   const id=resourceMatch[1];const rows=await sb(env,`/rest/v1/pa_resources?id=eq.${id}`);if(!rows?.[0])throw new ApiError(404,'Ressource introuvable.');
+   const id=resourceMatch[1];
+   if(legacyById.has(id)){
+    if((await legacyStatus(env.FILES,id)).deleted)throw new ApiError(404,'Ressource introuvable.');
+    if(method==='DELETE')await changeLegacy(env.FILES,id,{deleted:true});
+    else{const d=await body(request);if(Object.hasOwn(d,'sort_order'))await saveOrder(env.FILES,id,validateOrder(d.sort_order));else{if(typeof d.published!=='boolean')throw new ApiError(400,'Publication invalide.');await changeLegacy(env.FILES,id,{published:d.published});}}
+    return json({ok:true});
+   }
+   const rows=await sb(env,`/rest/v1/pa_resources?id=eq.${id}`);if(!rows?.[0])throw new ApiError(404,'Ressource introuvable.');
    if(method==='DELETE'){await env.FILES.delete(rows[0].object_key);await sb(env,`/rest/v1/pa_resources?id=eq.${id}`,{method:'DELETE'});}else{const d=await body(request);if(Object.hasOwn(d,'sort_order')){validateOrder(d.sort_order);await saveOrder(env.FILES,id,d.sort_order);}else{if(typeof d.published!=='boolean')throw new ApiError(400,'Publication invalide.');await sb(env,`/rest/v1/pa_resources?id=eq.${id}`,{method:'PATCH',body:JSON.stringify({published:d.published})});}}return json({ok:true});
   }
   if(path==='/api/admin/uploads'&&method==='POST'){
