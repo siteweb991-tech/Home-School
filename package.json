@@ -1,0 +1,1 @@
+{"name":"home-school","private":true,"type":"module","scripts":{"build":"node scripts/build.mjs","dev":"wrangler dev","deploy":"node scripts/deploy.mjs","test":"node --test tests/*.test.mjs"},"devDependencies":{"wrangler":"4.151.3"}}
