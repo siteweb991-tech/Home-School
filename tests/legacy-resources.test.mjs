@@ -43,6 +43,7 @@ test('teacher can manage every historical PDF; masking and deletion cover both o
  assert.equal((await request(admin,'PATCH',{published:false},true)).status,200);
  assert.equal((await request(media)).status,401);
  assert.equal((await request(r.legacy_url)).status,401);
+ assert.equal((await request(r.legacy_url.replace('/pdf/','/pdf//'))).status,401);
  assert.equal((await request(media,'GET',null,true)).status,200);
  courses=await (await site.fetch(new Request(base+'/courses.json'),env)).json();
  assert.equal(courses.length,25);assert(!courses.some(c=>c.id===r.id));
